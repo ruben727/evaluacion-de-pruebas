@@ -1,6 +1,6 @@
 # Progreso del proyecto
 
-Última actualización: 26/11/2026. Este documento no contiene contraseñas; están en el `.env` del
+Última actualización: 30/11/2026. Este documento no contiene contraseñas; están en el `.env` del
 servidor (`grep ZO_ROOT_USER_PASSWORD .env`, etc.) y en los secrets de GitHub.
 
 ---
@@ -19,7 +19,7 @@ servidor (`grep ZO_ROOT_USER_PASSWORD .env`, etc.) y en los secrets de GitHub.
 - `http://3.145.142.235:8080/api/health` → `status: ok`; `http://3.145.142.235:5080/healthz` → `ok`
   (ambos verificados también desde Internet).
 - Login de la app comprobado (registro 201, login devuelve token, contraseña incorrecta 401).
-- Commit desplegado en este momento: `5f5d5b5` (los dos arreglos de hoy aún no están en el servidor, ver §3).
+- Commit desplegado en este momento: `a681f32` (desplegado por el pipeline el 27/11).
 
 ### OpenObserve (en la misma EC2, puerto 5080)
 - Arranca sin reinicios, con volumen persistente `pruebas-final_openobserve_data` y límite de memoria.
@@ -28,11 +28,19 @@ servidor (`grep ZO_ROOT_USER_PASSWORD .env`, etc.) y en los secrets de GitHub.
 
 ### Pipeline (`.github/workflows/ci-cd.yml`)
 - Jobs `test` → `notify-tests`, `deploy` → `notify-deploy`. Validado con actionlint (0 errores).
-- Simulado en local (job `test` completo); **todavía no se ha ejecutado en GitHub** porque falta el push.
+- Ya corrió en GitHub: los pushes de `bab2f82` y `a681f32` (27/11) pasaron pruebas y se desplegaron;
+  los 4 eventos (`test`/`deploy` × 2) están en el stream `cicd_pipeline`.
+
+### Dashboards y alertas (30/11)
+- Los 3 dashboards importados en OpenObserve y validados contra datos reales (§3.2).
+- Las 4 alertas creadas y verificadas: la de CPU se disparó (`firing`) en una prueba de carga (§3.3).
+- Tráfico generado con `scripts/generate-traffic.sh` (logins correctos/incorrectos, CRUD, 401/404/400).
 
 ---
 
-## 2. Problemas arreglados hoy
+## 2. Problemas arreglados
+
+### 26/11
 
 | Problema | Causa | Arreglo |
 |----------|-------|---------|
@@ -48,31 +56,45 @@ Limpieza hecha: se borró el usuario de prueba `smoke-…@example.com` de la BD 
 Efecto secundario: `JWT_SECRET` cambió en el servidor, así que las sesiones anteriores ya no valen
 (hay que volver a iniciar sesión).
 
+
+### 30/11
+
+| Problema | Causa | Arreglo |
+|----------|-------|---------|
+| La validación de dashboards marcaba paneles vacíos | Validaba todo con 72 h, y los runs del pipeline tenían 74 h; además un `COUNT(*) = 0` contaba como "con datos" | El validador usa el rango de cada dashboard (CI/CD 7 d, resto 1 h) y trata los resultados solo con ceros como vacíos. Ningún stream ni campo estaba mal: no hubo que cambiar los JSON |
+| No se podían crear alertas con nombres legibles | OpenObserve no admite espacios ni `%` en el nombre | Nombres técnicos (`cpu_mayor_80pct`, …) y título legible en la descripción |
+| Destino de alertas que escribiera en OpenObserve | La protección SSRF bloquea `localhost` | No se relajó la protección: las alertas van sin destino y cada disparo se ve en **Alertas → Historial de alertas** |
+
 ---
 
 ## 3. Lo que falta
 
 ### 3.1 Antes de todo: secrets y push
-- [ ] Revisar/crear los secrets de GitHub (§4). `OPENOBSERVE_USER` = `ruben727@gmail.com`;
+- [x] Revisar/crear los secrets de GitHub (§4). `OPENOBSERVE_USER` = `ruben727@gmail.com`;
       `OPENOBSERVE_PASSWORD` = la misma que `ZO_ROOT_USER_PASSWORD` del servidor.
-- [ ] Security Group: puerto 22 abierto para los runners de GitHub (si está limitado a tu IP, el deploy falla).
-- [ ] `git push origin main` (sube los commits locales `bab2f82`, `a681f32` y el de este documento).
-- [ ] Comprobar en **Actions** que pasan los 4 jobs y que `/api/health` muestra el commit nuevo.
+- [x] Security Group: puerto 22 abierto para los runners de GitHub (si está limitado a tu IP, el deploy falla).
+- [x] Push de `bab2f82` y `a681f32` (desplegados).
+- [ ] Push de los commits locales pendientes (este documento, dashboards/alertas, script de tráfico).
+- [x] Comprobar en **Actions** que pasan los 4 jobs y que `/api/health` muestra el commit nuevo.
 
 ### 3.2 Importar dashboards
 Archivos en `observability/dashboards/`: `cicd-pipeline.dashboard.json`, `app-backend.dashboard.json`,
 `ec2-server.dashboard.json`. Pasos (UI o curl) en [OPENOBSERVE.md](OPENOBSERVE.md).
-- [ ] Importar los 3 y revisar que se ven datos (el de CI/CD tendrá datos después del primer push).
-- [ ] Opcional: `npm run dashboards:validate` contra el OpenObserve del servidor.
+- [x] Importados los 3 (`npm run openobserve:setup`).
+- [x] Validados con `npm run dashboards:validate`: todos los paneles con datos salvo 4 que dan 0 de verdad
+      (*Pruebas fallidas*, *Fallos por suite*, *Tasa de error 5xx* y *Tasa de error en el tiempo*):
+      se llenan con la demo del commit con error y con la prueba de la alerta de 5xx.
 
 ### 3.3 Crear alertas
 Definidas en `observability/dashboards/alerts.js` y explicadas, con su SQL, en [OPENOBSERVE.md](OPENOBSERVE.md):
-- [ ] Crear destino/plantilla (webhook).
-- [ ] Tasa de errores 5xx > 5 %.
-- [ ] CPU > 80 %.
-- [ ] RAM > 90 %.
-- [ ] Pipeline con pruebas fallidas.
-- [ ] Probarlas (OPENOBSERVE.md explica cómo provocar cada una).
+- [x] Sin destino (no hay SMTP): los disparos se ven en **Alertas → Historial de alertas**
+      (<http://3.145.142.235:5080/web/alerts/history?org_identifier=default>).
+- [x] `errores_5xx_mayor_5pct` (Tasa de errores 5xx > 5 %).
+- [x] `cpu_mayor_80pct` (CPU > 80 %): **probada**, pasó a `firing` el 30/11 a las 05:16 UTC.
+- [x] `ram_mayor_90pct` (RAM > 90 %).
+- [x] `pipeline_pruebas_fallidas` (Pipeline con pruebas fallidas).
+- [ ] Capturas: 5xx (parar la BD ~3 min), CPU (carga de 6 min) y pipeline (escenario A de la demo).
+      Comandos en [OPENOBSERVE.md](OPENOBSERVE.md) §4.
 
 ### 3.4 Demo del commit con error
 Guía completa en [DEMO.md](DEMO.md):

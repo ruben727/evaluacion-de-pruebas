@@ -48,7 +48,24 @@ Los tres dashboards están en `observability/dashboards/`:
 3. Pestaña **Archivo** (*File*) → arrastra los 3 `.dashboard.json` (o pestaña **JSON** y pega el contenido).
 4. Elige la carpeta `default` → **Importar**.
 
-**Desde la terminal (alternativa):**
+**Desde la terminal, dashboards + alertas de una vez (recomendado):**
+
+```bash
+OO_URL=http://localhost:5080 OO_USER=<correo> OO_PASSWORD='<clave>' npm run openobserve:setup
+```
+
+`setup-openobserve.js` importa los dashboards que no existan (con `-- --replace` los reimporta) y crea o
+actualiza las 4 alertas de `alerts.js`. Se puede ejecutar varias veces. En la EC2 no hace falta tener
+Node instalado:
+
+```bash
+cd /home/ubuntu/evaluacion-de-pruebas
+E=$(grep -E '^ZO_ROOT_USER_EMAIL=' .env | cut -d= -f2-); P=$(grep -E '^ZO_ROOT_USER_PASSWORD=' .env | cut -d= -f2-)
+docker run --rm --network host -e OO_URL=http://127.0.0.1:5080 -e OO_USER="$E" -e OO_PASSWORD="$P" \
+  -v "$PWD/observability:/w/observability:ro" -w /w node:22-alpine node observability/dashboards/setup-openobserve.js
+```
+
+**Solo los dashboards con curl:**
 
 ```bash
 for f in observability/dashboards/*.dashboard.json; do
@@ -64,7 +81,14 @@ Para comprobar que todas las consultas funcionan contra tu servidor:
 OO_URL=http://3.145.142.235:5080 OO_USER=<correo> OO_PASSWORD='<clave>' npm run dashboards:validate
 ```
 
-(Se probaron así contra OpenObserve v1.2.0 con datos reales: 0 errores.)
+La validación usa el rango con el que se abre cada dashboard (CI/CD: 7 días; app y servidor: 1 hora) y
+marca como `VACIO` también los resultados que solo tienen ceros. En la EC2 (30/11/2026) todos los paneles
+devolvieron datos salvo cuatro que dan **0 de verdad**: *Pruebas fallidas* y *Fallos por suite* (no ha
+fallado ningún pipeline todavía) y *Tasa de error 5xx* / *Tasa de error en el tiempo* (la app no ha
+tenido errores 5xx). Se llenan solos con la demo del commit con error y con la prueba de la alerta 1.
+
+> El dashboard **CI/CD** solo tiene datos cuando corre el pipeline. Si llevas más de 7 días sin hacer
+> push, amplía el rango (arriba a la derecha) o aparecerá vacío.
 
 ---
 
@@ -148,10 +172,40 @@ tiempo sobre una ventana (periodo) y se disparan si el resultado cumple la condi
 de abajo **solo devuelven filas cuando se supera el umbral**, así que la condición es simplemente
 "número de eventos ≥ 1".
 
-### 4.1 Destino de notificación (una sola vez)
+Las 4 alertas ya están creadas en la EC2 con `npm run openobserve:setup` (ver §2). En OpenObserve se
+llaman así (no admite espacios ni `%` en el nombre; el título legible está en la descripción):
 
-El destino es opcional: sin destino la alerta igualmente se evalúa y queda en el historial
-(**Alertas → historial**). Para recibir avisos:
+| Nombre en OpenObserve | Alerta | Stream | Periodo / frecuencia |
+|-----------------------|--------|--------|----------------------|
+| `errores_5xx_mayor_5pct` | Tasa de errores HTTP 5xx > 5 % | logs / `default` | 5 min / 1 min |
+| `cpu_mayor_80pct` | CPU del servidor > 80 % | metrics / `system_cpu_utilization` | 5 min / 1 min |
+| `ram_mayor_90pct` | RAM del servidor > 90 % | metrics / `system_memory_utilization` | 5 min / 1 min |
+| `pipeline_pruebas_fallidas` | Pipeline con pruebas fallidas | logs / `cicd_pipeline` | 10 min / 5 min |
+
+Todas: condición **≥ 1 fila**, silencio 10 min, **sin destino**.
+
+### 4.0 Dónde ver cuándo se disparó una alerta (sin correo)
+
+No hace falta SMTP ni destino: OpenObserve guarda **cada evaluación** de cada alerta.
+
+- **Alertas → Historial de alertas**: <http://3.145.142.235:5080/web/alerts/history?org_identifier=default>.
+  Cada fila es una evaluación (una por minuto y alerta), con la hora, la ventana analizada y el
+  **estado**: `normal` si no se cumplió o **`firing`** si se disparó. Filtra por el nombre de la alerta.
+- **Alertas** (lista): cada alerta muestra cuándo se disparó por última vez.
+- Por API: `GET /api/v2/default/alerts/history?size=50`.
+
+Verificado en la EC2 el 30/11/2026: una carga de CPU de 6 minutos llevó la CPU al 100 % y
+`cpu_mayor_80pct` pasó a `firing` a las 05:16 UTC, mientras las otras tres seguían en `normal`.
+
+> **¿Por qué no un destino que escriba en un stream de OpenObserve?** Se intentó con un webhook a
+> `http://localhost:5080/api/default/alertas_disparadas/_json`, pero OpenObserve lo rechaza ("blocked by
+> SSRF guard"). Permitirlo exige `ZO_SSRF_ALLOW_LOOPBACK=true`, que relaja una protección de seguridad,
+> así que no se activó: el historial ya cubre la necesidad.
+
+### 4.1 Destino de notificación (opcional)
+
+El destino es opcional: sin destino la alerta igualmente se evalúa y queda en el historial (§4.0).
+Si quieres además un aviso externo (Discord, Slack o <https://webhook.site>):
 
 1. **Alertas → Destinos de notificación** (*Alert Destinations*) → **Agregar destino**.
 2. Nombre: `webhook-demo`. Tipo: **Webhook**.
@@ -168,17 +222,20 @@ El destino es opcional: sin destino la alerta igualmente se evalúa y queda en e
    }
    ```
    (`content` es el campo que muestra Discord; Slack usa `text`.) Asigna la plantilla al destino y guarda.
+5. Asígnalo a las alertas: edita cada una y elige el destino, o vuelve a ejecutar el setup con
+   `ALERT_DESTINATION=webhook-demo`.
 
-### 4.2 Pasos para crear cada alerta
+### 4.2 Crear una alerta a mano (si no usas el script)
 
 1. **Alertas → Agregar alerta** (*Add alert*).
-2. Nombre (lápiz junto a "Nombre de alerta"). **Tipo de alerta: Programado** (*Scheduled*).
+2. Nombre (lápiz junto a "Nombre de alerta"; **sin espacios ni `%`**, p. ej. `cpu_mayor_80pct`).
+   **Tipo de alerta: Programado** (*Scheduled*).
 3. **Tipo de stream** y **Nombre del stream** (ver cada alerta).
 4. En **Condiciones** cambia de **Constructor** a **SQL** y pega la consulta.
 5. **Verificar cada** (*Frequency*): 1 minuto.
 6. **Agregación de alertas**: *Alerta simple*. **Alerta de número de eventos → Crítico si `>=` `1`**.
 7. **Configuración**: **Período** 5 minutos (ventana analizada), **Silenciar notificación para** 10–15 minutos.
-8. **Destino**: `webhook-demo` (opcional). Activa *Notificar al recuperarse* si quieres el aviso de resolución.
+8. **Destino**: ninguno, o `webhook-demo` si lo creaste. Activa *Notificar al recuperarse* si quieres el aviso de resolución.
 9. Revisa la **Vista previa** a la derecha → **Guardar**.
 
 ### Alerta 1 — Tasa de errores HTTP > 5 %
@@ -200,14 +257,18 @@ HAVING COUNT(*) >= 20
   en las dos expresiones.
 - `COUNT(*) >= 20` evita falsas alarmas con poco tráfico (1 error de 2 peticiones = 50 %).
 
-**Cómo probarla:** detén la BD para provocar 500/503 y genera tráfico:
+**Cómo probarla** (deja la app **sin base de datos ~3 minutos**: hazlo solo para la captura):
 
 ```bash
-docker compose stop db
-for i in $(seq 1 40); do curl -s -o /dev/null http://localhost:8080/api/health; done
-# espera 1–2 minutos a que la alerta se evalúe, y luego:
+cd /home/ubuntu/evaluacion-de-pruebas
+docker compose stop db                      # /api/health pasa a responder 503
+for i in $(seq 1 60); do curl -s -o /dev/null localhost:8080/api/health; sleep 1; done
+# en 1–2 minutos: Historial de alertas → errores_5xx_mayor_5pct = firing. Después:
 docker compose start db
+curl -s localhost:8080/api/health           # vuelve a "status":"ok"
 ```
+
+En el dashboard **Aplicación** suben *Tasa de error 5xx* y *Peticiones por statusCode* (503).
 
 ### Alerta 2 — CPU del servidor > 80 %
 
@@ -221,11 +282,15 @@ GROUP BY host_name
 HAVING 100 * (1 - AVG(value)) > 80
 ```
 
-**Cómo probarla** (satura las 2 vCPU durante 6 minutos):
+**Cómo probarla** (satura las 2 vCPU durante 6 minutos con prioridad baja: la app sigue respondiendo):
 
 ```bash
-docker run --rm alpine sh -c 'for i in 1 2; do timeout 360 sh -c "while :; do :; done" & done; wait'
+docker run --rm alpine sh -c 'for i in 1 2; do nice -n 19 timeout 360 sh -c "while :; do :; done" & done; wait'
 ```
+
+Probado: CPU al 100 % desde el 1.er minuto, `firing` a los ~5 minutos y `/api/health` respondiendo
+en < 0,05 s todo el tiempo. En el dashboard **Servidor - EC2** se ve el pico en *CPU usada (%)*.
+Consume créditos de CPU de la t3.small: no lo repitas muchas veces seguidas.
 
 ### Alerta 3 (extra) — RAM del servidor > 90 %
 
@@ -239,6 +304,9 @@ GROUP BY host_name
 HAVING 100 * AVG(value) > 90
 ```
 
+**Cómo probarla:** no se recomienda en la EC2: llenar la RAM de 2 GB puede hacer que el kernel mate
+contenedores (OOM). Para la captura basta mostrar la alerta en estado `normal` y su consulta.
+
 ### Alerta 4 (extra) — Pipeline con pruebas fallidas
 
 - Stream: **logs / `cicd_pipeline`** · Periodo 10 min · Frecuencia 5 min · ≥ 1
@@ -249,7 +317,8 @@ FROM "cicd_pipeline"
 WHERE type = 'test' AND result = 'failure'
 ```
 
-Útil en la demo: el commit con error (ver [DEMO.md](DEMO.md)) dispara esta alerta.
+**Cómo probarla:** es el escenario A de [DEMO.md](DEMO.md) (commit con error). Cuando `notify-tests`
+envía el resultado `failure`, en la siguiente evaluación (≤ 5 min) la alerta pasa a `firing`.
 
 > Las consultas de las alertas están también en `observability/dashboards/alerts.js` y se validan
 > con `npm run dashboards:validate`.

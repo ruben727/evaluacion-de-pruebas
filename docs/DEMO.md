@@ -13,8 +13,10 @@ Duración aproximada: 20–25 minutos (cada ejecución del pipeline tarda ~6–1
 
 - [ ] Secrets de GitHub configurados (ver README → *GitHub Secrets*).
 - [ ] En la EC2 están arriba la app, OpenObserve, el Collector y la sonda (`docker compose ps`).
-- [ ] Dashboards importados y alertas creadas ([OPENOBSERVE.md](OPENOBSERVE.md)), incluida la
-      alerta 4 "Pipeline con pruebas fallidas".
+- [ ] Dashboards importados y alertas creadas (`npm run openobserve:setup`, ver [OPENOBSERVE.md](OPENOBSERVE.md)),
+      incluida `pipeline_pruebas_fallidas`.
+- [ ] Tráfico reciente para que el dashboard **Aplicación** tenga datos: en la EC2,
+      `bash scripts/generate-traffic.sh` (~1 min; borra los usuarios que crea).
 - [ ] Pestañas abiertas:
   1. GitHub → **Actions** del repositorio
   2. La app: `http://3.145.142.235:8080`
@@ -90,7 +92,8 @@ git push origin main
      SELECT timestamp, type, result, commit_short, commit_message, e2e_tests, tests_result, run_url
      FROM "cicd_pipeline" ORDER BY _timestamp DESC LIMIT 4
      ```
-   - **Alertas**: la alerta "Pipeline con pruebas fallidas" se dispara (historial / webhook).
+   - **Alertas → Historial de alertas**: `pipeline_pruebas_fallidas` aparece en estado **`firing`**
+     (en ≤ 5 min tras el job `notify-tests`).
 
 ---
 

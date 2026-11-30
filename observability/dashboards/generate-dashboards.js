@@ -432,8 +432,16 @@ async function validate() {
   const org = process.env.OO_ORG || 'default';
   const auth = 'Basic ' + Buffer.from(`${process.env.OO_USER}:${process.env.OO_PASSWORD}`).toString('base64');
   const end = Date.now();
-  const start = end - Number(process.env.VALIDATE_HOURS || 24) * 3600e3;
+  // Cada dashboard se valida con el rango con el que se abre (7d, 1h...); VALIDATE_HOURS lo fuerza.
+  const UNIT_MS = { m: 60e3, h: 3600e3, d: 86400e3, w: 604800e3 };
+  const periodMs = (p) => Number(p.slice(0, -1)) * UNIT_MS[p.slice(-1)];
+  let start = end - 24 * 3600e3;
   let failures = 0;
+  let empties = 0;
+
+  // Una fila con solo ceros/nulos (p. ej. COUNT(*) = 0) también es un panel vacío
+  const hasData = (rows) =>
+    rows.some((r) => Object.entries(r).some(([k, v]) => !k.startsWith('x_axis') && !k.startsWith('breakdown') && v !== null && v !== 0 && v !== '0'));
 
   async function runSql(sql, streamType) {
     const res = await fetch(`${base}/api/${org}/_search?type=${streamType}`, {
@@ -443,7 +451,7 @@ async function validate() {
     });
     const body = await res.json();
     if (!res.ok || !Array.isArray(body.hits)) throw new Error(JSON.stringify(body).slice(0, 300));
-    return body.hits.length;
+    return hasData(body.hits) ? body.hits.length : 0;
   }
 
   async function runProm(query) {
@@ -455,10 +463,12 @@ async function validate() {
     return body.data.result.length;
   }
 
-  const report = async (label, fn) => {
+  const report = async (label, fn, { expectEmpty = false } = {}) => {
     try {
       const n = await fn();
-      console.log(`  ${n > 0 ? 'OK   ' : 'VACIO'} ${label} (${n} filas/series)`);
+      if (n === 0 && !expectEmpty) empties += 1;
+      const tag = n > 0 ? 'OK   ' : expectEmpty ? 'OK(0)' : 'VACIO';
+      console.log(`  ${tag} ${label} (${n} filas/series)`);
     } catch (err) {
       failures += 1;
       console.log(`  ERROR ${label}: ${err.message}`);
@@ -466,20 +476,25 @@ async function validate() {
   };
 
   for (const [file, d] of DASHBOARDS) {
-    console.log(`\n${file}`);
+    const hours = process.env.VALIDATE_HOURS;
+    start = end - (hours ? Number(hours) * 3600e3 : periodMs(d.defaultDatetimeDuration.relativeTimePeriod));
+    console.log(`\n${file} (rango: ${hours ? hours + 'h' : d.defaultDatetimeDuration.relativeTimePeriod})`);
     for (const p of d.tabs[0].panels) {
       for (const q of p.queries) {
         await report(p.title, () => (p.queryType === 'promql' ? runProm(q.query) : runSql(q.query, q.fields.stream_type)));
       }
     }
   }
-  console.log('\nAlertas');
+  console.log('\nAlertas (rango: 7d)');
+  start = end - 7 * 86400e3;
   for (const a of ALERTS) {
-    // Para validar la sintaxis se ejecuta también la versión sin umbral (debe devolver filas)
-    await report(`${a.name} (consulta de la alerta)`, () => runSql(a.sql, a.streamType));
+    // La consulta con umbral normalmente devuelve 0 filas (la alerta no está disparada);
+    // la versión sin umbral sí debe devolver filas: así se valida la sintaxis con datos reales.
+    await report(`${a.name} (consulta de la alerta)`, () => runSql(a.sql, a.streamType), { expectEmpty: true });
     await report(`${a.name} (sin umbral)`, () => runSql(a.sqlWithoutThreshold, a.streamType));
   }
   console.log(failures ? `\n${failures} consulta(s) con ERROR` : '\nTodas las consultas se ejecutaron sin errores');
+  console.log(empties ? `${empties} panel(es)/consulta(s) VACIOS en su rango` : 'Todos los paneles devuelven datos en su rango');
   process.exitCode = failures ? 1 : 0;
 }
 

@@ -17,6 +17,8 @@
     "up:prod": "docker compose --profile observability up -d --build",
     "dashboards": "node observability/dashboards/generate-dashboards.js",
     "dashboards:validate": "node observability/dashboards/generate-dashboards.js --validate",
-    "lint:workflow": "docker run --rm -v \"$PWD:/repo\" -w /repo rhysd/actionlint:latest"
+    "lint:workflow": "docker run --rm -v \"$PWD:/repo\" -w /repo rhysd/actionlint:latest",
+    "openobserve:setup": "node observability/dashboards/setup-openobserve.js",
+    "traffic": "bash scripts/generate-traffic.sh"
   }
 }
